@@ -1,24 +1,25 @@
-# id: 5
+# id: 6
 import unreal as u
 import builtins, time, traceback
 import urllib.request as rq
+import urllib.error as ue
 s = u.get_editor_subsystem(u.EditorActorSubsystem)
 
-# work: remove test cube, put dirt on infield and mound
-for a in s.get_all_level_actors():
-    if a.get_actor_label() == "bridge-test":
-        s.destroy_actor(a)
-r = u.AssetRegistryHelpers.get_asset_registry()
-c = [x for x in r.get_all_assets() if "/BRCoreMaterials/" in str(x.package_name) and any(k in str(x.asset_name).lower() for k in ("dirt", "clay", "mud", "soil"))]
-c.sort(key=lambda x: "Nanite" not in str(x.asset_name))
-u.log("dirt candidates: " + str([str(x.package_name) for x in c[:10]]))
-if c:
-    m = c[0].get_asset()
-    for a in s.get_all_level_actors():
-        if a.get_actor_label() in ("stadium-infield", "stadium-mound"):
-            a.static_mesh_component.set_material(0, m)
+# diagnostic report shown as a pop-up
+rep = []
+try:
+    r = u.AssetRegistryHelpers.get_asset_registry()
+    c = [str(x.package_name) for x in r.get_all_assets() if "/BRCoreMaterials/" in str(x.package_name) and any(k in str(x.asset_name).lower() for k in ("dirt", "clay", "mud", "soil"))]
+    rep.append("dirt matches: " + str(len(c)))
+    rep.extend(c[:8])
+except Exception:
+    rep.append("search error: " + traceback.format_exc()[-300:])
+try:
+    u.EditorDialog.show_message(u.Text("Bridge report"), u.Text("\n".join(rep)), u.AppMsgType.OK)
+except Exception:
+    u.log_warning("report: " + " | ".join(rep))
 
-# poller v2 with a visible heartbeat cube
+# poller v3: reads through the GitHub API (not cached), checks every 10 s
 hb = None
 for a in s.get_all_level_actors():
     if a.get_actor_label() == "bridge-hb":
@@ -26,23 +27,34 @@ for a in s.get_all_level_actors():
 if hb is None:
     hb = s.spawn_actor_from_object(u.EditorAssetLibrary.load_asset("/Engine/BasicShapes/Cube"), u.Vector(0, 0, 900), u.Rotator(roll=0, pitch=0, yaw=0))
     hb.set_actor_label("bridge-hb")
-BASE = "https://raw.githubusercontent.com/benny410/uefn-bridge/main/"
-ST2 = {"acc": 0.0, "seen": "# id: 5", "n": 0}
+API = "https://api.github.com/repos/benny410/uefn-bridge/contents/cmd.py"
+ST3 = {"acc": 0.0, "etag": None, "seen": "# id: 6", "n": 0}
 
 
-def _tick2(dt):
+def _tick3(dt):
     try:
-        ST2["acc"] += dt
-        if ST2["acc"] < 4:
+        ST3["acc"] += dt
+        if ST3["acc"] < 10:
             return
-        ST2["acc"] = 0
-        ST2["n"] += 1
-        hb.set_actor_scale3d(u.Vector(1 + ST2["n"] % 4, 1 + ST2["n"] % 4, 1 + ST2["n"] % 4))
-        t = rq.urlopen(BASE + "cmd.py?t=" + str(time.time()), timeout=5).read().decode("utf-8")
+        ST3["acc"] = 0
+        ST3["n"] += 1
+        k = 1 + ST3["n"] % 4
+        hb.set_actor_scale3d(u.Vector(k, k, k))
+        hd = {"Accept": "application/vnd.github.raw", "User-Agent": "uefn-bridge"}
+        if ST3["etag"]:
+            hd["If-None-Match"] = ST3["etag"]
+        try:
+            resp = rq.urlopen(rq.Request(API, headers=hd), timeout=5)
+        except ue.HTTPError as e:
+            if e.code == 304:
+                return
+            raise
+        ST3["etag"] = resp.headers.get("ETag")
+        t = resp.read().decode("utf-8")
         first = t.split("\n", 1)[0]
-        if first != ST2["seen"]:
-            ST2["seen"] = first
-            exec(compile(t, "cmd.py", "exec"), {"u": u})
+        if first != ST3["seen"]:
+            ST3["seen"] = first
+            exec(compile(t, "cmd.py", "exec"), {"u": u, "s": s})
     except Exception:
         try:
             hb.set_actor_scale3d(u.Vector(0.3, 0.3, 0.3))
@@ -51,12 +63,12 @@ def _tick2(dt):
         u.log_warning(traceback.format_exc())
 
 
-for nm in ("_uefn_bridge_h", "_uefn_bridge_h2"):
+for nm in ("_uefn_bridge_h", "_uefn_bridge_h2", "_uefn_bridge_h3"):
     h = getattr(builtins, nm, None)
     if h is not None:
         try:
             u.unregister_slate_post_tick_callback(h)
         except Exception:
             pass
-builtins._uefn_bridge_h2 = u.register_slate_post_tick_callback(_tick2)
-u.log("bridge poller v2 running")
+builtins._uefn_bridge_h3 = u.register_slate_post_tick_callback(_tick3)
+u.log("bridge poller v3 running")
